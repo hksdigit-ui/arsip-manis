@@ -3,7 +3,7 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '../../db/index.ts';
+import { db, describeDbError } from '../../db/index.ts';
 import { officeSettings, refreshTokens, roles, users } from '../../db/schema.ts';
 import {
   AuthRequest,
@@ -52,7 +52,7 @@ router.get('/bootstrap-status', async (_req, res) => {
     });
   } catch (err) {
     console.error('Bootstrap status error:', err);
-    res.status(500).json({ error: 'Gagal memeriksa status inisialisasi sistem.' });
+    res.status(500).json({ error: describeDbError(err) });
   }
 });
 
@@ -164,7 +164,7 @@ router.post('/bootstrap-admin', authLimiter, async (req, res) => {
       return;
     }
     console.error('Bootstrap admin error:', err);
-    res.status(500).json({ error: 'Gagal membuat akun Admin Kantor awal.' });
+    res.status(500).json({ error: describeDbError(err) });
   }
 });
 
@@ -256,7 +256,7 @@ router.post('/login', authLimiter, async (req, res) => {
     });
   } catch (err) {
     console.error('Login error:', err);
-    res.status(500).json({ error: 'Gagal memproses login.' });
+    res.status(500).json({ error: describeDbError(err) });
   }
 });
 
@@ -325,8 +325,13 @@ router.post('/refresh', async (req, res) => {
       },
       ...tokens,
     });
-  } catch {
-    res.status(401).json({ error: 'Gagal memperbarui sesi.' });
+  } catch (err: any) {
+    if (err?.name === 'JsonWebTokenError' || err?.name === 'TokenExpiredError') {
+      res.status(401).json({ error: 'Gagal memperbarui sesi.' });
+      return;
+    }
+    console.error('Refresh token error:', err);
+    res.status(500).json({ error: describeDbError(err) });
   }
 });
 

@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   archiveCategories,
@@ -19,10 +19,314 @@ import { recordAuditLog } from './auth.ts';
 
 let baseSeedDone = false;
 
+async function ensureSchemaTables() {
+  const check = await db.execute(sql`
+    SELECT
+      to_regclass('public.roles') AS roles_tbl,
+      to_regclass('public.users') AS users_tbl,
+      to_regclass('public.loan_requests') AS loans_tbl,
+      to_regclass('public.office_settings') AS settings_tbl
+  `);
+  const row = (check.rows?.[0] || {}) as Record<string, unknown>;
+  if (row.roles_tbl && row.users_tbl && row.loans_tbl && row.settings_tbl) {
+    return;
+  }
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS "roles" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "code" text NOT NULL UNIQUE,
+      "name" text NOT NULL,
+      "description" text,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS "users" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "username" text NOT NULL UNIQUE,
+      "email" text UNIQUE,
+      "password_hash" text NOT NULL,
+      "full_name" text NOT NULL,
+      "nip" text NOT NULL UNIQUE,
+      "jabatan" text NOT NULL,
+      "unit_kerja" text NOT NULL,
+      "phone" text,
+      "photo_url" text,
+      "role_id" uuid NOT NULL REFERENCES "roles"("id"),
+      "role_code" text NOT NULL,
+      "is_active" boolean DEFAULT true NOT NULL,
+      "is_demo" boolean DEFAULT false NOT NULL,
+      "last_login_at" timestamp,
+      "deleted_at" timestamp,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_users_role_code" ON "users" ("role_code");
+    CREATE INDEX IF NOT EXISTS "idx_users_is_active" ON "users" ("is_active");
+
+    CREATE TABLE IF NOT EXISTS "refresh_tokens" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "user_id" uuid NOT NULL REFERENCES "users"("id"),
+      "token_hash" text NOT NULL UNIQUE,
+      "expires_at" timestamp NOT NULL,
+      "revoked_at" timestamp,
+      "ip_address" text,
+      "user_agent" text,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_refresh_tokens_user" ON "refresh_tokens" ("user_id");
+
+    CREATE TABLE IF NOT EXISTS "archive_categories" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "code" text NOT NULL UNIQUE,
+      "name" text NOT NULL,
+      "description" text,
+      "is_system" boolean DEFAULT false NOT NULL,
+      "custom_fields_schema" jsonb DEFAULT '[]'::jsonb NOT NULL,
+      "is_active" boolean DEFAULT true NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS "archives" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "kode_arsip" text NOT NULL UNIQUE,
+      "category_id" uuid NOT NULL REFERENCES "archive_categories"("id"),
+      "category_code" text NOT NULL,
+      "desa" text NOT NULL,
+      "kecamatan" text NOT NULL,
+      "nama_pemegang_hak" text,
+      "jenis_hak" text,
+      "nomor_hak" text,
+      "nomor_surat_ukur" text,
+      "tahun_su" integer,
+      "nomor_berkas" text,
+      "jenis_kegiatan" text,
+      "tahun_kegiatan" integer,
+      "nama_pemohon" text,
+      "tahun" integer,
+      "lokasi_penyimpanan" text NOT NULL,
+      "rak" text NOT NULL,
+      "lemari" text NOT NULL,
+      "nomor_boks" text NOT NULL,
+      "status" text DEFAULT 'TERSEDIA' NOT NULL,
+      "keterangan" text,
+      "custom_data" jsonb DEFAULT '{}'::jsonb NOT NULL,
+      "is_demo" boolean DEFAULT false NOT NULL,
+      "created_by_id" uuid REFERENCES "users"("id"),
+      "updated_by_id" uuid REFERENCES "users"("id"),
+      "deleted_at" timestamp,
+      "deleted_by_id" uuid REFERENCES "users"("id"),
+      "delete_reason" text,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_archives_category" ON "archives" ("category_code");
+    CREATE INDEX IF NOT EXISTS "idx_archives_desa" ON "archives" ("desa");
+    CREATE INDEX IF NOT EXISTS "idx_archives_kecamatan" ON "archives" ("kecamatan");
+    CREATE INDEX IF NOT EXISTS "idx_archives_nomor_hak" ON "archives" ("nomor_hak");
+    CREATE INDEX IF NOT EXISTS "idx_archives_nomor_su" ON "archives" ("nomor_surat_ukur");
+    CREATE INDEX IF NOT EXISTS "idx_archives_status" ON "archives" ("status");
+    CREATE INDEX IF NOT EXISTS "idx_archives_deleted" ON "archives" ("deleted_at");
+
+    CREATE TABLE IF NOT EXISTS "archive_relations" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "buku_tanah_id" uuid NOT NULL REFERENCES "archives"("id"),
+      "surat_ukur_id" uuid NOT NULL REFERENCES "archives"("id"),
+      "relation_type" text DEFAULT 'BT_SU' NOT NULL,
+      "notes" text,
+      "created_by_id" uuid REFERENCES "users"("id"),
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS "uq_bt_su_relation" ON "archive_relations" ("buku_tanah_id", "surat_ukur_id");
+    CREATE INDEX IF NOT EXISTS "idx_rel_bt" ON "archive_relations" ("buku_tanah_id");
+    CREATE INDEX IF NOT EXISTS "idx_rel_su" ON "archive_relations" ("surat_ukur_id");
+
+    CREATE TABLE IF NOT EXISTS "document_sequences" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "seq_key" text NOT NULL UNIQUE,
+      "last_number" integer DEFAULT 0 NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS "loan_requests" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "request_number" text NOT NULL UNIQUE,
+      "borrower_id" uuid NOT NULL REFERENCES "users"("id"),
+      "borrower_name" text NOT NULL,
+      "borrower_nip" text NOT NULL,
+      "borrower_jabatan" text NOT NULL,
+      "borrower_unit_kerja" text NOT NULL,
+      "request_date" timestamp DEFAULT now() NOT NULL,
+      "planned_return_date" timestamp NOT NULL,
+      "purpose" text NOT NULL,
+      "notes" text,
+      "status" text DEFAULT 'DRAFT' NOT NULL,
+      "approved_by_id" uuid REFERENCES "users"("id"),
+      "approved_at" timestamp,
+      "rejected_by_id" uuid REFERENCES "users"("id"),
+      "rejected_at" timestamp,
+      "rejection_reason" text,
+      "handed_over_by_id" uuid REFERENCES "users"("id"),
+      "handed_over_at" timestamp,
+      "completed_at" timestamp,
+      "is_demo" boolean DEFAULT false NOT NULL,
+      "deleted_at" timestamp,
+      "deleted_by_id" uuid REFERENCES "users"("id"),
+      "delete_reason" text,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_loan_requests_borrower" ON "loan_requests" ("borrower_id");
+    CREATE INDEX IF NOT EXISTS "idx_loan_requests_status" ON "loan_requests" ("status");
+    CREATE INDEX IF NOT EXISTS "idx_loan_requests_planned_return" ON "loan_requests" ("planned_return_date");
+    CREATE INDEX IF NOT EXISTS "idx_loan_requests_deleted" ON "loan_requests" ("deleted_at");
+
+    CREATE TABLE IF NOT EXISTS "loan_items" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "loan_request_id" uuid NOT NULL REFERENCES "loan_requests"("id"),
+      "archive_id" uuid NOT NULL REFERENCES "archives"("id"),
+      "linked_pair_archive_id" uuid REFERENCES "archives"("id"),
+      "item_status" text DEFAULT 'DIMINTA' NOT NULL,
+      "snapshot_kode_arsip" text NOT NULL,
+      "snapshot_category_code" text NOT NULL,
+      "snapshot_category_name" text NOT NULL,
+      "snapshot_desa" text NOT NULL,
+      "snapshot_kecamatan" text NOT NULL,
+      "snapshot_pemegang_hak" text,
+      "snapshot_nomor_hak" text,
+      "snapshot_nomor_su" text,
+      "snapshot_keterangan" text,
+      "returned_at" timestamp,
+      "return_condition" text,
+      "return_notes" text,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_loan_items_request" ON "loan_items" ("loan_request_id");
+    CREATE INDEX IF NOT EXISTS "idx_loan_items_archive" ON "loan_items" ("archive_id");
+    CREATE INDEX IF NOT EXISTS "idx_loan_items_status" ON "loan_items" ("item_status");
+
+    CREATE TABLE IF NOT EXISTS "loan_transactions" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "loan_request_id" uuid NOT NULL REFERENCES "loan_requests"("id"),
+      "action" text NOT NULL,
+      "actor_id" uuid NOT NULL REFERENCES "users"("id"),
+      "notes" text,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_loan_tx_request" ON "loan_transactions" ("loan_request_id");
+
+    CREATE TABLE IF NOT EXISTS "return_transactions" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "return_number" text NOT NULL UNIQUE,
+      "loan_request_id" uuid NOT NULL REFERENCES "loan_requests"("id"),
+      "requested_by_id" uuid NOT NULL REFERENCES "users"("id"),
+      "received_by_id" uuid REFERENCES "users"("id"),
+      "status" text DEFAULT 'MENUNGGU_PEMERIKSAAN' NOT NULL,
+      "return_date" timestamp DEFAULT now() NOT NULL,
+      "confirmed_at" timestamp,
+      "notes" text,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_return_tx_loan" ON "return_transactions" ("loan_request_id");
+    CREATE INDEX IF NOT EXISTS "idx_return_tx_status" ON "return_transactions" ("status");
+
+    CREATE TABLE IF NOT EXISTS "return_items" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "return_transaction_id" uuid NOT NULL REFERENCES "return_transactions"("id"),
+      "loan_item_id" uuid NOT NULL REFERENCES "loan_items"("id"),
+      "archive_id" uuid NOT NULL REFERENCES "archives"("id"),
+      "condition" text DEFAULT 'BAIK' NOT NULL,
+      "completeness" text DEFAULT 'LENGKAP' NOT NULL,
+      "notes" text,
+      "inspected_by_id" uuid REFERENCES "users"("id"),
+      "inspected_at" timestamp,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_return_items_tx" ON "return_items" ("return_transaction_id");
+    CREATE INDEX IF NOT EXISTS "idx_return_items_loan_item" ON "return_items" ("loan_item_id");
+
+    CREATE TABLE IF NOT EXISTS "loan_documents" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "loan_request_id" uuid NOT NULL REFERENCES "loan_requests"("id"),
+      "document_number" text NOT NULL,
+      "revision_number" integer DEFAULT 1 NOT NULL,
+      "revision_reason" text,
+      "verification_token" text NOT NULL UNIQUE,
+      "snapshot_payload" jsonb NOT NULL,
+      "file_path" text,
+      "issued_by_id" uuid NOT NULL REFERENCES "users"("id"),
+      "issued_at" timestamp DEFAULT now() NOT NULL,
+      "is_latest" boolean DEFAULT true NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_loan_docs_request" ON "loan_documents" ("loan_request_id");
+    CREATE UNIQUE INDEX IF NOT EXISTS "uq_doc_num_rev" ON "loan_documents" ("document_number", "revision_number");
+
+    CREATE TABLE IF NOT EXISTS "notifications" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "user_id" uuid NOT NULL REFERENCES "users"("id"),
+      "title" text NOT NULL,
+      "message" text NOT NULL,
+      "type" text DEFAULT 'INFO' NOT NULL,
+      "related_entity" text,
+      "related_id" text,
+      "is_read" boolean DEFAULT false NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_notifications_user" ON "notifications" ("user_id", "is_read");
+
+    CREATE TABLE IF NOT EXISTS "audit_logs" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "user_id" uuid REFERENCES "users"("id"),
+      "user_name" text NOT NULL,
+      "user_role" text,
+      "action" text NOT NULL,
+      "entity_type" text NOT NULL,
+      "entity_id" text,
+      "description" text NOT NULL,
+      "ip_address" text,
+      "before_data" jsonb,
+      "after_data" jsonb,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS "idx_audit_logs_action" ON "audit_logs" ("action");
+    CREATE INDEX IF NOT EXISTS "idx_audit_logs_user" ON "audit_logs" ("user_id");
+    CREATE INDEX IF NOT EXISTS "idx_audit_logs_created" ON "audit_logs" ("created_at");
+
+    CREATE TABLE IF NOT EXISTS "office_settings" (
+      "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+      "office_name" text DEFAULT 'KANTOR PERTANAHAN KABUPATEN INDRAMAYU' NOT NULL,
+      "ministry_name" text DEFAULT 'KEMENTERIAN AGRARIA DAN TATA RUANG / BADAN PERTANAHAN NASIONAL' NOT NULL,
+      "office_address" text DEFAULT 'Jl. Soekarno Hatta No. 15, Indramayu, Jawa Barat 45216' NOT NULL,
+      "office_phone" text DEFAULT '(0234) 271234',
+      "office_email" text DEFAULT 'kab-indramayu@atrbpn.go.id',
+      "head_of_archive_name" text DEFAULT 'Kepala Seksi Pengelolaan Arsip',
+      "head_of_archive_nip" text DEFAULT '-',
+      "default_loan_days" integer DEFAULT 7 NOT NULL,
+      "backup_schedule_cron" text DEFAULT '0 2 * * *' NOT NULL,
+      "backup_retention_days" integer DEFAULT 30 NOT NULL,
+      "last_backup_at" timestamp,
+      "last_backup_status" text,
+      "last_backup_message" text,
+      "updated_by_id" uuid REFERENCES "users"("id"),
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+  `);
+}
+
 export async function ensureBaseSeed() {
   if (baseSeedDone) {
     return;
   }
+
+  await ensureSchemaTables();
 
   const roleDefs = [
     {

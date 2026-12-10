@@ -10,7 +10,6 @@ import {
   lte,
   sql,
 } from 'drizzle-orm';
-import ExcelJS from 'exceljs';
 import { db } from '../../db/index.ts';
 import {
   archives,
@@ -303,6 +302,7 @@ router.get('/export/excel', async (req: AuthRequest, res) => {
       req.query as Record<string, unknown>
     );
 
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Laporan');
     ws.addRow(headers);

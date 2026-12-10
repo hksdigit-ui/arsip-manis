@@ -2,7 +2,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import type { BeritaAcaraSnapshot } from '../db/schema.ts';
 
@@ -115,6 +114,7 @@ export async function generateBeritaAcaraPdfBuffer(
 
   const BPN_LOGO_PATH = resolveBpnLogoPath() || '';
   const hasLogo = Boolean(BPN_LOGO_PATH && fs.existsSync(BPN_LOGO_PATH));
+  const { default: PDFDocument } = await import('pdfkit');
 
   return await new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
@@ -653,6 +653,7 @@ export async function generateReportPdfBuffer(
   rows: string[][],
   officeHeader?: string
 ): Promise<Buffer> {
+  const { default: PDFDocument } = await import('pdfkit');
   return await new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',

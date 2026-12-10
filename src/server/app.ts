@@ -7,6 +7,7 @@ import dashboardRoutes from './routes/dashboardRoutes.ts';
 import loanRoutes from './routes/loanRoutes.ts';
 import reportRoutes from './routes/reportRoutes.ts';
 import userRoutes from './routes/userRoutes.ts';
+import { describeDbError, pool } from '../db/index.ts';
 
 export function createApp(): express.Express {
   const app = express();
@@ -77,9 +78,32 @@ export function createApp(): express.Express {
   app.use(express.json({ limit: '5mb' }));
   app.use(express.urlencoded({ extended: true }));
 
-  // Healthcheck
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'ARSIP-MANIS' });
+  // Healthcheck (pass ?db=1 to test PostgreSQL connectivity and schema readiness)
+  app.get('/api/health', async (req, res) => {
+    if (req.query.db !== '1') {
+      res.json({ ok: true, service: 'ARSIP-MANIS' });
+      return;
+    }
+    try {
+      const result = await pool.query(
+        "SELECT 1 AS ok, to_regclass('public.users') AS users_table"
+      );
+      res.json({
+        ok: true,
+        service: 'ARSIP-MANIS',
+        database: 'connected',
+        initialized: Boolean(result.rows[0]?.users_table),
+      });
+    } catch (err: any) {
+      console.error('Healthcheck DB error:', err);
+      res.status(500).json({
+        ok: false,
+        service: 'ARSIP-MANIS',
+        database: 'error',
+        error: describeDbError(err),
+        code: err?.code || null,
+      });
+    }
   });
 
   // API Routes
@@ -93,6 +117,25 @@ export function createApp(): express.Express {
   app.use('/api/*', (_req, res) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
   });
+
+  // Global Express error handler so unexpected failures return structured JSON instead of 502 HTML
+  app.use(
+    (
+      err: any,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('Unhandled API error:', err);
+      if (res.headersSent) return;
+      res.status(err?.status || 500).json({
+        error:
+          typeof err?.message === 'string' && err.message.length > 0
+            ? err.message
+            : 'Terjadi kesalahan pada server API.',
+      });
+    }
+  );
 
   return app;
 }

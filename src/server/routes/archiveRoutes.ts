@@ -13,7 +13,6 @@ import {
   sql,
 } from 'drizzle-orm';
 import multer from 'multer';
-import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
 import {
@@ -570,57 +569,63 @@ router.get('/', async (req, res) => {
 
 // --- Excel Template Download ---
 router.get('/template/excel', async (_req, res) => {
-  const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Template_Arsip');
-  const columns = [
-    'kode_arsip',
-    'kategori',
-    'desa',
-    'kecamatan',
-    'jenis_hak',
-    'nomor_hak',
-    'nomor_surat_ukur',
-    'tahun_su',
-    'nomor_berkas',
-    'jenis_kegiatan',
-    'tahun_kegiatan',
-    'nama_pemohon',
-    'tahun',
-    'lokasi_penyimpanan',
-    'rak',
-    'lemari',
-    'nomor_boks',
-    'keterangan',
-  ];
-  ws.addRow(columns);
-  ws.addRow([
-    'BT-2026-001',
-    'BT',
-    'Karanganyar',
-    'Indramayu',
-    'Hak Milik',
-    'HM 00123',
-    'SU 100/2020',
-    '',
-    '',
-    '',
-    '',
-    '',
-    2020,
-    'Ruang Arsip Lt. 1',
-    'R-01',
-    'L-01',
-    'BOX-01',
-    'Contoh baris Buku Tanah',
-  ]);
-  const buf = Buffer.from(await wb.xlsx.writeBuffer());
+  try {
+    const { default: ExcelJS } = await import('exceljs');
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Template_Arsip');
+    const columns = [
+      'kode_arsip',
+      'kategori',
+      'desa',
+      'kecamatan',
+      'jenis_hak',
+      'nomor_hak',
+      'nomor_surat_ukur',
+      'tahun_su',
+      'nomor_berkas',
+      'jenis_kegiatan',
+      'tahun_kegiatan',
+      'nama_pemohon',
+      'tahun',
+      'lokasi_penyimpanan',
+      'rak',
+      'lemari',
+      'nomor_boks',
+      'keterangan',
+    ];
+    ws.addRow(columns);
+    ws.addRow([
+      'BT-2026-001',
+      'BT',
+      'Karanganyar',
+      'Indramayu',
+      'Hak Milik',
+      'HM 00123',
+      'SU 100/2020',
+      '',
+      '',
+      '',
+      '',
+      '',
+      2020,
+      'Ruang Arsip Lt. 1',
+      'R-01',
+      'L-01',
+      'BOX-01',
+      'Contoh baris Buku Tanah',
+    ]);
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
 
-  res.setHeader(
-    'Content-Type',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  );
-  res.setHeader('Content-Disposition', 'attachment; filename="template_import_arsip_sipar.xlsx"');
-  res.send(buf);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="template_import_arsip_sipar.xlsx"');
+    res.send(buf);
+  } catch (err) {
+    console.error('Download template excel error:', err);
+    res.status(500).json({ error: 'Gagal membuat template Excel arsip.' });
+  }
 });
 
 // --- Export Archives Excel ---
@@ -633,6 +638,7 @@ router.get('/export/excel', async (req, res) => {
       .where(whereClause)
       .orderBy(asc(archives.kodeArsip));
 
+    const { default: ExcelJS } = await import('exceljs');
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Database_Arsip');
     ws.addRow([
@@ -755,6 +761,7 @@ router.post(
         return;
       }
 
+      const { default: ExcelJS } = await import('exceljs');
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(req.file.buffer as unknown as ArrayBuffer);
       const ws = wb.worksheets[0];
