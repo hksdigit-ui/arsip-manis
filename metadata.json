@@ -1,0 +1,6 @@
+{
+  "name": "SIPAR - Sistem Informasi Peminjaman Arsip Pertanahan",
+  "description": "Sistem Informasi Peminjaman Arsip Pertanahan untuk Kantor Pertanahan Kabupaten Ciamis dengan manajemen database arsip, relasi Buku Tanah dan Surat Ukur, alur persetujuan, berita acara PDF otomatis, dan pencatatan pengembalian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

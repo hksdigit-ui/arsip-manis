@@ -1,0 +1,133 @@
+@import "tailwindcss";
+
+:root {
+  --kkp-sidebar: #2B4358;
+  --kkp-sidebar-hover: #354F67;
+  --kkp-primary: #2196A6;
+  --kkp-primary-hover: #1B7D8B;
+  --kkp-secondary: #337FAE;
+  --kkp-secondary-hover: #286A92;
+  --kkp-bg: #F5F6F7;
+  --kkp-content: #FFFFFF;
+  --kkp-border: #DCE1E5;
+  --kkp-text: #344454;
+  --kkp-text-muted: #5F6F7F;
+  --kkp-radius: 4px;
+  --kkp-shadow-sm: 0 1px 2px rgba(43, 67, 88, 0.05);
+  --kkp-shadow-md: 0 4px 12px rgba(43, 67, 88, 0.10);
+}
+
+@layer base {
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    font-family: Arial, Helvetica, sans-serif;
+  }
+
+  body {
+    background-color: var(--kkp-bg);
+    color: var(--kkp-text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: Arial, Helvetica, sans-serif;
+    font-weight: 700;
+    color: #2B4358;
+  }
+
+  .font-mono-tabular,
+  .tabular-nums {
+    font-family: Arial, Helvetica, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.sipar-app-frame {
+  background-color: var(--kkp-bg);
+}
+
+.sipar-glass-shell {
+  background-color: var(--kkp-bg);
+}
+
+.sipar-glass-header {
+  background-color: var(--kkp-content);
+  border-bottom: 1px solid var(--kkp-border);
+  box-shadow: var(--kkp-shadow-sm);
+}
+
+.sipar-glass-panel {
+  background-color: var(--kkp-content);
+  border: 1px solid var(--kkp-border);
+  box-shadow: var(--kkp-shadow-md);
+}
+
+.sipar-card {
+  background-color: var(--kkp-content);
+  border: 1px solid var(--kkp-border);
+  border-radius: var(--kkp-radius);
+  box-shadow: var(--kkp-shadow-sm);
+}
+
+.sipar-hero-stat {
+  background-color: var(--kkp-content);
+  border: 1px solid var(--kkp-border);
+  border-radius: var(--kkp-radius);
+  box-shadow: var(--kkp-shadow-sm);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.sipar-hero-stat:hover {
+  border-color: var(--kkp-primary);
+  background-color: #FAFDFE;
+}
+
+.sipar-stat-card {
+  background-color: var(--kkp-content);
+  border: 1px solid var(--kkp-border);
+  border-radius: var(--kkp-radius);
+  box-shadow: var(--kkp-shadow-sm);
+  transition: border-color 150ms ease;
+}
+
+.sipar-stat-card:hover {
+  border-color: var(--kkp-primary);
+}
+
+@layer components {
+  .sipar-input {
+    width: 100%;
+    padding: 0.4375rem 0.6875rem;
+    font-size: 0.8125rem;
+    color: #344454;
+    background-color: #FFFFFF;
+    border: 1px solid #DCE1E5;
+    border-radius: 4px;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .sipar-input:focus {
+    outline: none;
+    border-color: #2196A6;
+    box-shadow: 0 0 0 2px rgba(33, 150, 166, 0.16);
+  }
+
+  .sipar-input:disabled {
+    background-color: #F5F6F7;
+    color: #6B7C8C;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+}
