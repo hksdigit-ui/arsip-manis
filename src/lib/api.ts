@@ -109,7 +109,9 @@ export async function apiFetch<T = unknown>(
         // ignore parse failure
       }
     }
-    throw new Error(errMsg);
+    const err = new Error(errMsg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
 
   return (await res.json()) as T;

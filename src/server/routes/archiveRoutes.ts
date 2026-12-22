@@ -34,6 +34,12 @@ import {
 } from '../auth.ts';
 import { generateReportPdfBuffer } from '../pdfService.ts';
 import { generateArchiveCode } from '../sequences.ts';
+import {
+  createImportJobAdapter,
+  getImportRuntimeConfig,
+  processExcelBufferChunked,
+} from '../importService.ts';
+import { MAX_IMPORT_BATCH_SIZE } from '../../lib/archiveImport.ts';
 
 const router = Router();
 const upload = multer({
@@ -749,7 +755,148 @@ router.get('/export/pdf', async (req, res) => {
   }
 });
 
-// --- Import Archives Excel ---
+// --- Import Configuration (safe runtime metadata, no secrets exposed) ---
+router.get(
+  '/import/config',
+  requireRole('ADMIN_KANTOR', 'PETUGAS_ARSIP'),
+  (_req, res) => {
+    res.json(getImportRuntimeConfig());
+  }
+);
+
+const importBatchRowSchema = z.object({
+  rowNumber: z.number().int().min(1).max(1_000_000),
+  kodeArsip: z.string().max(100).nullable().optional(),
+  categoryCode: z.string().min(1).max(30),
+  desa: z.string().max(150),
+  kecamatan: z.string().max(150),
+  namaPemegangHak: z.string().max(200).nullable().optional(),
+  jenisHak: z.string().max(100).nullable().optional(),
+  nomorHak: z.string().max(100).nullable().optional(),
+  nomorSuratUkur: z.string().max(100).nullable().optional(),
+  tahunSu: z.number().int().min(1800).max(2200).nullable().optional(),
+  nomorBerkas: z.string().max(100).nullable().optional(),
+  jenisKegiatan: z.string().max(150).nullable().optional(),
+  tahunKegiatan: z.number().int().min(1800).max(2200).nullable().optional(),
+  namaPemohon: z.string().max(200).nullable().optional(),
+  tahun: z.number().int().min(1800).max(2200).nullable().optional(),
+  lokasiPenyimpanan: z.string().max(200).optional().default('Ruang Arsip Utama'),
+  rak: z.string().max(80).optional().default('R-01'),
+  lemari: z.string().max(80).optional().default('L-01'),
+  nomorBoks: z.string().max(80).optional().default('BOX-01'),
+  keterangan: z.string().max(600).nullable().optional(),
+});
+
+const importBatchRequestSchema = z.object({
+  importSessionId: z.string().trim().min(4).max(80).optional(),
+  batchIndex: z.number().int().min(0),
+  totalBatches: z.number().int().min(1).max(500),
+  rows: z.array(importBatchRowSchema).min(1).max(MAX_IMPORT_BATCH_SIZE),
+});
+
+// --- Chunked Bulk Import Batch (Netlify-safe, independent transaction per batch) ---
+router.post(
+  '/import/batch',
+  requireRole('ADMIN_KANTOR', 'PETUGAS_ARSIP'),
+  async (req: AuthRequest, res) => {
+    try {
+      const parsed = importBatchRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: `Payload batch impor tidak valid (maksimal ${MAX_IMPORT_BATCH_SIZE} baris per batch).`,
+          details: parsed.error.flatten(),
+        });
+        return;
+      }
+
+      const adapter = createImportJobAdapter();
+      const result = await adapter.executeBatch({
+        importSessionId: parsed.data.importSessionId,
+        batchIndex: parsed.data.batchIndex,
+        totalBatches: parsed.data.totalBatches,
+        rows: parsed.data.rows.map((r) => ({
+          ...r,
+          kodeArsip: r.kodeArsip ?? null,
+          namaPemegangHak: r.namaPemegangHak ?? null,
+          jenisHak: r.jenisHak ?? null,
+          nomorHak: r.nomorHak ?? null,
+          nomorSuratUkur: r.nomorSuratUkur ?? null,
+          tahunSu: r.tahunSu ?? null,
+          nomorBerkas: r.nomorBerkas ?? null,
+          jenisKegiatan: r.jenisKegiatan ?? null,
+          tahunKegiatan: r.tahunKegiatan ?? null,
+          namaPemohon: r.namaPemohon ?? null,
+          tahun: r.tahun ?? null,
+          keterangan: r.keterangan ?? null,
+        })),
+        actor: {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleCode: req.user!.roleCode,
+          ipAddress: getClientIp(req),
+        },
+        alreadyNormalized: true,
+        recordAudit: false,
+      });
+
+      res.status(result.status === 'failed' && result.insertedCount === 0 ? 422 : 200).json(result);
+    } catch (err: any) {
+      console.error('Import batch error:', err);
+      res.status(500).json({ error: err?.message || 'Gagal memproses batch impor arsip.' });
+    }
+  }
+);
+
+const importFinalizeSchema = z.object({
+  importSessionId: z.string().trim().min(4).max(80).optional(),
+  fileName: z.string().trim().max(200).optional(),
+  totalRows: z.number().int().min(0),
+  totalBatches: z.number().int().min(0),
+  completedBatches: z.number().int().min(0),
+  failedBatches: z.number().int().min(0),
+  insertedCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
+  failedCount: z.number().int().min(0),
+  autoCreatedSuCount: z.number().int().min(0).default(0),
+  linkedRelationCount: z.number().int().min(0).default(0),
+});
+
+// --- Finalize Import Session Audit Summary ---
+router.post(
+  '/import/finalize',
+  requireRole('ADMIN_KANTOR', 'PETUGAS_ARSIP'),
+  async (req: AuthRequest, res) => {
+    try {
+      const parsed = importFinalizeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Ringkasan impor tidak valid.' });
+        return;
+      }
+
+      const summary = parsed.data;
+      await recordAuditLog({
+        userId: req.user!.id,
+        userName: req.user!.fullName,
+        userRole: req.user!.roleCode,
+        action: 'ARCHIVE_IMPORT_EXCEL',
+        entityType: 'archives',
+        description: `Impor Excel${summary.fileName ? ` "${summary.fileName}"` : ''} selesai: ${summary.insertedCount} berhasil, ${summary.skippedCount} dilewati, ${summary.failedCount} gagal dari ${summary.totalRows} baris (${summary.completedBatches}/${summary.totalBatches} batch sukses, ${summary.autoCreatedSuCount} SU otomatis, ${summary.linkedRelationCount} relasi BT-SU).`,
+        ipAddress: getClientIp(req),
+        afterData: {
+          importSessionId: summary.importSessionId || null,
+          ...summary,
+        },
+      });
+
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Finalize import audit error:', err);
+      res.status(500).json({ error: 'Gagal mencatat ringkasan audit impor.' });
+    }
+  }
+);
+
+// --- Legacy Import Archives Excel (kept for backward compatibility, now chunked & bulk-inserted) ---
 router.post(
   '/import/excel',
   requireRole('ADMIN_KANTOR', 'PETUGAS_ARSIP'),
@@ -761,195 +908,20 @@ router.post(
         return;
       }
 
-      const { default: ExcelJS } = await import('exceljs');
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(req.file.buffer as unknown as ArrayBuffer);
-      const ws = wb.worksheets[0];
-      if (!ws || ws.rowCount < 2) {
-        res.status(400).json({ error: 'File Excel kosong atau tidak memiliki baris data.' });
-        return;
-      }
+      const config = getImportRuntimeConfig();
+      const result = await processExcelBufferChunked(
+        req.file.buffer,
+        {
+          id: req.user!.id,
+          fullName: req.user!.fullName,
+          roleCode: req.user!.roleCode,
+          ipAddress: getClientIp(req),
+        },
+        config.recommendedBatchSize
+      );
 
-      const headerRow = ws.getRow(1);
-      const headers: string[] = [];
-      headerRow.eachCell((cell, colNumber) => {
-        headers[colNumber] = String(cell.value ?? '').trim();
-      });
-
-      const rawRows: Record<string, unknown>[] = [];
-      ws.eachRow((row, rowNumber) => {
-        if (rowNumber === 1) return;
-        const obj: Record<string, unknown> = {};
-        let hasValue = false;
-        headers.forEach((h, colIdx) => {
-          if (!h) return;
-          const val = row.getCell(colIdx).value;
-          if (val !== null && val !== undefined && String(val).trim() !== '') {
-            hasValue = true;
-          }
-          obj[h] = val;
-        });
-        if (hasValue) rawRows.push(obj);
-      });
-
-      if (rawRows.length === 0) {
-        res.status(400).json({ error: 'Tidak ada baris data di file Excel.' });
-        return;
-      }
-
-      const categories = await db.select().from(archiveCategories);
-      const catMap = new Map(categories.map((c) => [c.code.toUpperCase(), c]));
-      const suCategory = catMap.get('SU');
-
-      function readCellStr(val: unknown): string {
-        if (val === null || val === undefined) return '';
-        if (typeof val === 'object') {
-          const obj = val as Record<string, unknown>;
-          if (typeof obj.text === 'string') return obj.text.trim();
-          if (obj.result !== undefined && obj.result !== null) return String(obj.result).trim();
-          if (Array.isArray(obj.richText)) {
-            return obj.richText.map((r: any) => String(r?.text || '')).join('').trim();
-          }
-        }
-        return String(val).trim();
-      }
-
-      // Process explicit SU rows first so matching BT rows link to them without duplicate creation
-      const orderedRows = [...rawRows].sort((a, b) => {
-        const catA = readCellStr(a.kategori || a.Kategori || 'BT').toUpperCase();
-        const catB = readCellStr(b.kategori || b.Kategori || 'BT').toUpperCase();
-        if (catA === 'SU' && catB !== 'SU') return -1;
-        if (catA !== 'SU' && catB === 'SU') return 1;
-        return 0;
-      });
-
-      const importResult = await db.transaction(async (tx) => {
-        let count = 0;
-        let autoCreatedSuCount = 0;
-        let linkedRelationCount = 0;
-
-        for (const row of orderedRows) {
-          const catCode = (readCellStr(row.kategori || row.Kategori) || 'BT').toUpperCase();
-          const cat = catMap.get(catCode);
-          if (!cat) {
-            throw new Error(`Kategori "${catCode}" tidak ditemukan di sistem.`);
-          }
-
-          const desa = readCellStr(row.desa || row.Desa);
-          const kecamatan = readCellStr(row.kecamatan || row.Kecamatan);
-          if (!desa || !kecamatan) {
-            throw new Error('Kolom desa dan kecamatan wajib diisi pada setiap baris.');
-          }
-
-          const rawCode = readCellStr(row.kode_arsip || row['Kode Arsip']);
-          const kodeArsip = rawCode || (await generateArchiveCode(tx, catCode));
-          await freeSoftDeletedCode(tx, kodeArsip, req.user!.id);
-
-          const [existingActive] = await tx
-            .select({ id: archives.id })
-            .from(archives)
-            .where(and(eq(archives.kodeArsip, kodeArsip), isNull(archives.deletedAt)))
-            .limit(1);
-          if (existingActive) {
-            throw new Error(`DUPLICATE_CODE:${kodeArsip}`);
-          }
-
-          const tahunStr = readCellStr(row.tahun || row.Tahun);
-          const tahunSuStr = readCellStr(row.tahun_su || row['Tahun SU']);
-          const tahunKegStr = readCellStr(row.tahun_kegiatan || row['Tahun Kegiatan']);
-          const tahunVal = tahunStr ? Number(tahunStr) : null;
-          const tahunSuVal = tahunSuStr ? Number(tahunSuStr) : null;
-          const tahunKegVal = tahunKegStr ? Number(tahunKegStr) : null;
-
-          const nomorSuVal =
-            readCellStr(
-              row.nomor_surat_ukur || row['Nomor Surat Ukur'] || row.nomor_su || row['Nomor SU']
-            ) || null;
-          const namaPemegangVal =
-            readCellStr(row.nama_pemegang_hak || row['Nama Pemegang Hak']) || null;
-          const jenisHakVal = readCellStr(row.jenis_hak || row['Jenis Hak']) || null;
-          const nomorHakVal = readCellStr(row.nomor_hak || row['Nomor Hak']) || null;
-          const nomorBerkasVal = readCellStr(row.nomor_berkas || row['Nomor Berkas']) || null;
-          const jenisKegVal = readCellStr(row.jenis_kegiatan || row['Jenis Kegiatan']) || null;
-          const namaPemohonVal = readCellStr(row.nama_pemohon || row['Nama Pemohon']) || null;
-          const ketVal = readCellStr(row.keterangan || row.Keterangan) || null;
-
-          const [inserted] = await tx
-            .insert(archives)
-            .values({
-              kodeArsip,
-              categoryId: cat.id,
-              categoryCode: cat.code,
-              desa,
-              kecamatan,
-              namaPemegangHak: namaPemegangVal,
-              jenisHak: jenisHakVal,
-              nomorHak: nomorHakVal,
-              nomorSuratUkur: nomorSuVal,
-              tahunSu: Number.isFinite(tahunSuVal)
-                ? tahunSuVal
-                : extractYearFromSu(nomorSuVal),
-              nomorBerkas: nomorBerkasVal,
-              jenisKegiatan: jenisKegVal,
-              tahunKegiatan: Number.isFinite(tahunKegVal) ? tahunKegVal : null,
-              namaPemohon: namaPemohonVal,
-              tahun: Number.isFinite(tahunVal) ? tahunVal : null,
-              lokasiPenyimpanan:
-                readCellStr(row.lokasi_penyimpanan || row['Lokasi Penyimpanan']) ||
-                'Ruang Arsip Utama',
-              rak: readCellStr(row.rak || row.Rak) || 'R-01',
-              lemari: readCellStr(row.lemari || row.Lemari) || 'L-01',
-              nomorBoks: readCellStr(row.nomor_boks || row['Nomor Boks']) || 'BOX-01',
-              status: 'TERSEDIA',
-              keterangan: ketVal,
-              isDemo: false,
-              createdById: req.user!.id,
-              updatedById: req.user!.id,
-            })
-            .returning();
-          count++;
-
-          if (inserted.nomorSuratUkur) {
-            const resSu = await ensureLinkedSuArchive(
-              tx,
-              inserted,
-              suCategory,
-              req.user!.id
-            );
-            if (resSu.autoCreatedSu) autoCreatedSuCount++;
-            if (resSu.linked) linkedRelationCount++;
-          }
-        }
-
-        await recordAuditLog(
-          {
-            userId: req.user!.id,
-            userName: req.user!.fullName,
-            userRole: req.user!.roleCode,
-            action: 'ARCHIVE_IMPORT_EXCEL',
-            entityType: 'archives',
-            description: `Mengimpor ${count} data arsip dari file Excel (${autoCreatedSuCount} arsip SU otomatis dibuat, ${linkedRelationCount} relasi BT-SU terhubung).`,
-            ipAddress: getClientIp(req),
-          },
-          tx
-        );
-
-        return { count, autoCreatedSuCount, linkedRelationCount };
-      });
-
-      res.status(201).json({
-        importedCount: importResult.count,
-        autoCreatedSuCount: importResult.autoCreatedSuCount,
-        linkedRelationCount: importResult.linkedRelationCount,
-      });
+      res.status(result.importedCount > 0 ? 201 : 200).json(result);
     } catch (err: any) {
-      if (typeof err?.message === 'string' && err.message.startsWith('DUPLICATE_CODE:')) {
-        const dupCode = err.message.slice('DUPLICATE_CODE:'.length);
-        res.status(409).json({
-          error: `Kode Arsip "${dupCode}" sudah terdaftar di database. Gunakan kode lain atau hapus arsip tersebut terlebih dahulu.`,
-        });
-        return;
-      }
       if (getPgErrorCode(err) === '23505') {
         res.status(409).json({
           error: 'Terdapat Kode Arsip yang duplikat pada file Excel atau sudah terdaftar di database.',

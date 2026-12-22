@@ -60,3 +60,48 @@ export async function generateArchiveCode(
   const num = await nextSequenceNumber(tx, `ARCHIVE:${cleanCode}:${year}`);
   return `${cleanCode}-${year}-${String(num).padStart(4, '0')}`;
 }
+
+export async function reserveSequenceRange(
+  tx: DbExecutor,
+  seqKey: string,
+  count: number
+): Promise<number[]> {
+  if (count <= 0) return [];
+  const safeCount = Math.floor(count);
+  const result = await tx
+    .insert(documentSequences)
+    .values({
+      seqKey,
+      lastNumber: safeCount,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: documentSequences.seqKey,
+      set: {
+        lastNumber: sql`${documentSequences.lastNumber} + ${safeCount}`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning({ lastNumber: documentSequences.lastNumber });
+
+  const end = result[0].lastNumber;
+  const start = end - safeCount + 1;
+  const numbers: number[] = [];
+  for (let i = start; i <= end; i++) {
+    numbers.push(i);
+  }
+  return numbers;
+}
+
+export async function generateArchiveCodeBatch(
+  tx: DbExecutor,
+  categoryCode: string,
+  count: number
+): Promise<string[]> {
+  if (count <= 0) return [];
+  const cleanCode = categoryCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'ARS';
+  const year = new Date().getFullYear();
+  const nums = await reserveSequenceRange(tx, `ARCHIVE:${cleanCode}:${year}`, count);
+  return nums.map((num) => `${cleanCode}-${year}-${String(num).padStart(4, '0')}`);
+}
+

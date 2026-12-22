@@ -30,6 +30,7 @@ import type {
 } from '../types/sipar.ts';
 import { ArchiveStatusText, formatDateId, formatDateTimeId } from './StatusText.tsx';
 import { OutlineButton, PrimaryButton, SecondaryButton } from './ui/SiparUI.tsx';
+import { ArchiveImportModal } from './ArchiveImportModal.tsx';
 
 interface ArchivesViewProps {
   user: AuthUser;
@@ -97,8 +98,6 @@ export function ArchivesView({
 
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
-  const [importFile, setImportFile] = useState<File | null>(null);
-  const [importing, setImporting] = useState(false);
 
   const [confirmDelete, setConfirmDelete] = useState<ArchiveItem | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
@@ -677,36 +676,6 @@ export function ArchivesView({
       triggerBlobDownload(blob, 'template_import_arsip_manis.xlsx');
     } catch (err: any) {
       onNotify('error', err.message || 'Gagal mengunduh template Excel.');
-    }
-  }
-
-  async function handleImportExcel(e: React.FormEvent) {
-    e.preventDefault();
-    if (!importFile) return;
-    setImporting(true);
-    try {
-      const fd = new FormData();
-      fd.append('file', importFile);
-      const res = await apiFetch<{
-        importedCount: number;
-        autoCreatedSuCount?: number;
-        linkedRelationCount?: number;
-      }>('/api/archives/import/excel', {
-        method: 'POST',
-        body: fd,
-      });
-      const extraInfo =
-        res.autoCreatedSuCount && res.autoCreatedSuCount > 0
-          ? ` (${res.autoCreatedSuCount} data SU otomatis terisi & terhubung)`
-          : '';
-      onNotify('success', `${res.importedCount} arsip berhasil diimpor dari Excel${extraInfo}.`);
-      setImportModalOpen(false);
-      setImportFile(null);
-      loadArchives(1);
-    } catch (err: any) {
-      onNotify('error', err.message || 'Gagal mengimpor file Excel.');
-    } finally {
-      setImporting(false);
     }
   }
 
@@ -2073,50 +2042,18 @@ export function ArchivesView({
         </div>
       )}
 
-      {/* Modal: Import Excel */}
-      {importModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#2B4358]/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-[#DCE1E5] rounded-[4px] shadow-xl max-w-md w-full overflow-hidden">
-            <div className="px-5 py-3 bg-[#F5F6F7] border-b border-[#DCE1E5]">
-              <h3 className="text-sm font-bold text-[#2B4358]">
-                Import Database Arsip (Excel)
-              </h3>
-            </div>
-            <div className="p-5 space-y-4">
-              <p className="text-xs text-[#5F6F7F]">
-                Unduh template Excel terlebih dahulu agar format kolom sesuai, lalu unggah file
-                <code className="mx-1">.xlsx</code> untuk menambahkan data arsip secara massal.
-              </p>
-              <SecondaryButton
-                type="button"
-                onClick={handleDownloadTemplate}
-                className="w-full py-2"
-              >
-                <Download className="w-4 h-4" />
-                Unduh Template Import Excel
-              </SecondaryButton>
-
-              <form onSubmit={handleImportExcel} className="space-y-4">
-                <input
-                  type="file"
-                  accept=".xlsx,.xls"
-                  required
-                  onChange={(e) => setImportFile(e.target.files?.[0] || null)}
-                  className="block w-full text-xs text-[#5F6F7F] file:mr-3 file:py-1.5 file:px-3 file:rounded-[4px] file:border file:border-[#DCE1E5] file:bg-[#F5F6F7] file:text-[#2B4358] file:font-bold"
-                />
-                <div className="flex justify-end gap-2 pt-2 border-t border-[#DCE1E5]">
-                  <OutlineButton type="button" onClick={() => setImportModalOpen(false)}>
-                    Batal
-                  </OutlineButton>
-                  <PrimaryButton type="submit" disabled={!importFile || importing}>
-                    {importing ? 'Mengimpor...' : 'Proses Import'}
-                  </PrimaryButton>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal: Import Excel (Chunked Bulk Import) */}
+      <ArchiveImportModal
+        open={importModalOpen}
+        validCategoryCodes={categories.map((c) => c.code)}
+        onClose={() => setImportModalOpen(false)}
+        onDownloadTemplate={handleDownloadTemplate}
+        onImported={() => {
+          loadArchives(1);
+          loadRelationCandidates();
+        }}
+        onNotify={onNotify}
+      />
 
       {/* Modal: Konfirmasi Hapus Arsip (Admin Kantor ONLY) */}
       {isAdmin && confirmDelete && (
