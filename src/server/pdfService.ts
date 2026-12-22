@@ -14,17 +14,17 @@ const BASE_DOCS_DIR = process.env.DOCUMENTS_DIR?.trim()
     ? path.join(os.tmpdir(), 'arsip-manis-documents')
     : path.resolve(process.cwd(), './data/documents');
 
-function resolveBpnLogoPath(): string | null {
+function resolveAssetPath(fileName: string): string | null {
   const candidates = [
-    path.resolve(process.cwd(), 'src/server/assets/bpn-logo.png'),
-    path.resolve(process.cwd(), 'assets/bpn-logo.png'),
+    path.resolve(process.cwd(), 'src/server/assets', fileName),
+    path.resolve(process.cwd(), 'assets', fileName),
   ];
   try {
     if (typeof import.meta !== 'undefined' && import.meta.url) {
       const dir = path.dirname(fileURLToPath(import.meta.url));
       candidates.push(
-        path.resolve(dir, '../assets/bpn-logo.png'),
-        path.resolve(dir, 'assets/bpn-logo.png')
+        path.resolve(dir, '../assets', fileName),
+        path.resolve(dir, 'assets', fileName)
       );
     }
   } catch {
@@ -34,6 +34,14 @@ function resolveBpnLogoPath(): string | null {
     if (fs.existsSync(p)) return p;
   }
   return null;
+}
+
+function resolveBpnLogoPath(): string | null {
+  return resolveAssetPath('bpn-logo.png');
+}
+
+function resolveArialNarrowFontPath(): string | null {
+  return resolveAssetPath('arial-narrow.ttf');
 }
 
 export function ensureDocsDir(): string {
@@ -114,6 +122,7 @@ export async function generateBeritaAcaraPdfBuffer(
 
   const BPN_LOGO_PATH = resolveBpnLogoPath() || '';
   const hasLogo = Boolean(BPN_LOGO_PATH && fs.existsSync(BPN_LOGO_PATH));
+  const ARIAL_NARROW_PATH = resolveArialNarrowFontPath();
   const { default: PDFDocument } = await import('pdfkit');
 
   return await new Promise<Buffer>((resolve, reject) => {
@@ -128,24 +137,28 @@ export async function generateBeritaAcaraPdfBuffer(
       },
     });
 
+    if (ARIAL_NARROW_PATH) {
+      doc.registerFont('ArialNarrow', ARIAL_NARROW_PATH);
+    }
+    const addressFont = ARIAL_NARROW_PATH ? 'ArialNarrow' : 'Helvetica';
+
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right; // 505pt
+    const pageWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right; // 505.28pt
     const leftX = doc.page.margins.left;
     const contentBottom = doc.page.height - 56; // Strictly above footer zone to prevent overflow pages
     const BLACK = '#000000';
 
-    // 1. Kop Surat Instansi Formal (Hitam + Logo ATR/BPN)
-    const kopTopY = 34;
-    if (hasLogo) {
-      doc.image(BPN_LOGO_PATH, leftX + 2, kopTopY + 2, { width: 64, height: 62 });
-    }
-
-    const kopTextX = hasLogo ? leftX + 74 : leftX;
-    const kopTextW = hasLogo ? pageWidth - 74 : pageWidth;
+    // 1. Kop Surat Instansi Formal (Logo 3cm x 3cm + Times New Roman 17/15 + Arial Narrow 10)
+    const CM_TO_PT = 72 / 2.54;
+    const LOGO_SIZE = 3 * CM_TO_PT; // 85.04pt x 85.04pt (3cm x 3cm)
+    const kopTopY = 28;
+    const logoGap = 8;
+    const kopTextX = hasLogo ? leftX + LOGO_SIZE + logoGap : leftX;
+    const kopTextW = hasLogo ? pageWidth - LOGO_SIZE - logoGap : pageWidth;
 
     const ministryRaw = (
       snapshot.ministryName ||
@@ -161,54 +174,68 @@ export async function generateBeritaAcaraPdfBuffer(
       snapshot.officeName || 'KANTOR PERTANAHAN KABUPATEN INDRAMAYU'
     ).toUpperCase();
 
-    let ky = kopTopY;
-    for (const mLine of ministryLines) {
-      doc
-        .font('Times-Bold')
-        .fontSize(12)
-        .fillColor(BLACK)
-        .text(mLine, kopTextX, ky, { width: kopTextW, align: 'center' });
-      ky = doc.y;
-    }
-
-    doc
-      .font('Times-Bold')
-      .fontSize(12.5)
-      .fillColor(BLACK)
-      .text(officeNameText, kopTextX, ky + 1, {
-        width: kopTextW,
-        align: 'center',
-      });
-    ky = doc.y;
-
-    if (officeNameText.includes('INDRAMAYU')) {
-      doc
-        .font('Times-Bold')
-        .fontSize(11)
-        .fillColor(BLACK)
-        .text('PROVINSI JAWA BARAT', kopTextX, ky + 1, {
-          width: kopTextW,
-          align: 'center',
-        });
-      ky = doc.y;
-    }
-
     const rawAddress = snapshot.officeAddress || '';
     const kopAddressText =
       !rawAddress || isFormalIndramayuDefaultAddress(rawAddress)
         ? 'Jalan Golf No. 01 – Indramayu 45213 Telp. (0234) 273246 Email : kantah_im@yahoo.com'
         : rawAddress;
 
+    // Measure text block height so the 3cm x 3cm logo aligns vertically centered with the header text
+    let ky = kopTopY;
+    for (const mLine of ministryLines) {
+      doc
+        .font('Times-Bold')
+        .fontSize(17)
+        .fillColor(BLACK)
+        .text(mLine, kopTextX, ky, { width: kopTextW, align: 'center', lineGap: -1 });
+      ky = doc.y - 1;
+    }
+
+    if (officeNameText.includes('INDRAMAYU')) {
+      doc
+        .font('Times-Bold')
+        .fontSize(15)
+        .fillColor(BLACK)
+        .text('PROVINSI JAWA BARAT', kopTextX, ky + 1, {
+          width: kopTextW,
+          align: 'center',
+          lineGap: -1,
+        });
+      ky = doc.y - 1;
+    }
+
     doc
-      .font('Times-Roman')
-      .fontSize(9)
+      .font('Times-Bold')
+      .fontSize(15)
+      .fillColor(BLACK)
+      .text(officeNameText, kopTextX, ky + 1, {
+        width: kopTextW,
+        align: 'center',
+        lineGap: -1,
+      });
+    ky = doc.y;
+
+    doc
+      .font(addressFont)
+      .fontSize(10)
       .fillColor(BLACK)
       .text(kopAddressText, kopTextX, ky + 2, {
         width: kopTextW,
         align: 'center',
       });
+    const textBottomY = doc.y;
 
-    const lineY = Math.max(doc.y + 5, hasLogo ? kopTopY + 69 : doc.y + 5);
+    if (hasLogo) {
+      const textBlockHeight = textBottomY - kopTopY;
+      const logoY = kopTopY + Math.max(0, (textBlockHeight - LOGO_SIZE) / 2);
+      doc.image(BPN_LOGO_PATH, leftX, logoY, {
+        width: LOGO_SIZE,
+        height: LOGO_SIZE,
+      });
+    }
+
+    const logoBottomY = hasLogo ? kopTopY + LOGO_SIZE : textBottomY;
+    const lineY = Math.max(textBottomY, logoBottomY) + 6;
     doc
       .lineWidth(2)
       .strokeColor(BLACK)
